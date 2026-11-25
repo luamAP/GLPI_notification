@@ -1,6 +1,7 @@
 import logging
 from logging.handlers import RotatingFileHandler
 from glpi_monitor import check_api, obter_token_cache, buscar_chamados_recentes, processar_chamados_brutos, verificar_status_chamado, chamado_notificado
+from Evolution_API.criar_instancia import garantir_conexao_evolution
 from Manager_db.db_manager import criar_tabelas, DB_FILE, sincronizar_base_notificacoes, registrar_notificacao, verificar_notificacao, status_chamado
 import os, sys
 import time
@@ -27,6 +28,11 @@ def executar_monitoramento():
         logging.critical(f"Saúde da API comprometida. Abortando varredura: {e}")
         return # Interrompe a execução antes de tentar buscar chamados
     finally: logging.debug("Testando API (check_api)!")
+
+    if not garantir_conexao_evolution():
+        logging.critical("Instância Evolution API indisponível (estado != 'open'). Abortando varredura.")
+        return
+
     chamados = []
 
     try: chamados = buscar_chamados_recentes(obter_token_cache())

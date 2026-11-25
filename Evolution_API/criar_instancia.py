@@ -14,6 +14,134 @@ load_dotenv()
 EVOLUTION_API_URL = os.getenv("EVOLUTION_API_URL") # API local no Docker
 EVOLUTION_API_KEY = os.getenv("EVOLUTION_API_KEY")
 NOME_INSTANCIA = "suporte_glpi" # Nome interno da sessão
+COOLDOWN_RESTART_SEGUNDOS = 600
+_ultimo_restart_evolution = None
+
+def _config_evolution_valida():
+    """Valida se URL e chave da Evolution API estão configuradas."""
+    if not EVOLUTION_API_URL or not EVOLUTION_API_KEY:
+        logging.error("EVOLUTION_API_URL ou EVOLUTION_API_KEY não configuradas.")
+        return False
+    return True
+
+def obter_estado_instancia(timeout=10):
+    """Consulta o estado em memória da instância na Evolution API."""
+    if not _config_evolution_valida():
+        return None
+
+    url = f"{EVOLUTION_API_URL.rstrip('/')}/instance/connectionState/{NOME_INSTANCIA}"
+    headers = {"apikey": EVOLUTION_API_KEY}
+
+    try:
+        response = requests.get(url, headers=headers, timeout=timeout)
+        response.raise_for_status()
+        dados = response.json()
+        if not isinstance(dados, dict):
+            return None
+        instancia = dados.get("instance")
+        return instancia.get("state") if isinstance(instancia, dict) else None
+    except (requests.exceptions.RequestException, ValueError) as e:
+        logging.error(f"Erro ao consultar connectionState da Evolution API: {e}")
+        return None
+
+def reiniciar_instancia_evolution(timeout=15):
+    """Dispara o restart da instância na Evolution API sem reiniciar o container."""
+    if not _config_evolution_valida():
+        return False
+
+    url = f"{EVOLUTION_API_URL.rstrip('/')}/instance/restart/{NOME_INSTANCIA}"
+    headers = {"apikey": EVOLUTION_API_KEY}
+
+    try:
+        response = requests.post(url, headers=headers, timeout=timeout)
+        response.raise_for_status()
+        dados = response.json() if response.text.strip() else {}
+        if isinstance(dados, dict) and dados.get("error"):
+            logging.error(f"Evolution API recusou o restart de '{NOME_INSTANCIA}': {dados}")
+            return False
+        logging.info(f"Comando de restart aceito pela Evolution API para '{NOME_INSTANCIA}': {dados}")
+        return True
+    except (requests.exceptions.RequestException, ValueError) as e:
+        logging.error(f"Erro ao reiniciar instância '{NOME_INSTANCIA}' na Evolution API: {e}")
+        return False
+
+def garantir_conexao_evolution(
+    espera_rechecagem=5,
+    tentativas_pos_restart=3,
+    intervalo_pos_restart=3,
+    cooldown_segundos=COOLDOWN_RESTART_SEGUNDOS,
+):
+    """Verifica se a instância está 'open' e dispara restart automático se travada em 'connecting'."""
+    global _ultimo_restart_evolution
+
+    estado = obter_estado_instancia()
+    if estado == "open":
+        logging.debug(f"Instância '{NOME_INSTANCIA}' conectada (state='open').")
+        return True
+    if estado is None:
+        logging.error(f"Não foi possível obter o estado da instância '{NOME_INSTANCIA}'.")
+        return False
+    if estado == "close":
+        logging.critical(
+            f"Instância '{NOME_INSTANCIA}' está desconectada (state='close'). "
+            "O endpoint /instance/restart não se aplica nesse estado; pode ser necessário novo QR Code."
+        )
+        return False
+    if estado != "connecting":
+        logging.error(f"Estado desconhecido da instância '{NOME_INSTANCIA}': {estado!r}.")
+        return False
+
+    # Aguarda brevemente antes de reiniciar para não interromper reconexões rápidas normais.
+    logging.warning(
+        f"Instância '{NOME_INSTANCIA}' em estado 'connecting'. "
+        f"Aguardando {espera_rechecagem}s para confirmar antes de reiniciar..."
+    )
+    if espera_rechecagem > 0:
+        time.sleep(espera_rechecagem)
+
+    estado = obter_estado_instancia()
+    if estado == "open":
+        logging.info(f"Instância '{NOME_INSTANCIA}' reconectou sozinha para 'open'.")
+        return True
+    if estado != "connecting":
+        logging.error(
+            f"Estado da instância '{NOME_INSTANCIA}' mudou para {estado!r} durante rechecagem; abortando restart."
+        )
+        return False
+
+    agora = time.monotonic()
+    if _ultimo_restart_evolution is not None and (agora - _ultimo_restart_evolution) < cooldown_segundos:
+        restante = int(cooldown_segundos - (agora - _ultimo_restart_evolution))
+        logging.warning(
+            f"Instância '{NOME_INSTANCIA}' ainda em 'connecting', mas em cooldown de restart "
+            f"(aguarde {restante}s)."
+        )
+        return False
+
+    _ultimo_restart_evolution = agora
+    if not reiniciar_instancia_evolution():
+        return False
+
+    for tentativa in range(1, tentativas_pos_restart + 1):
+        if intervalo_pos_restart > 0:
+            time.sleep(intervalo_pos_restart)
+        estado_pos = obter_estado_instancia()
+        logging.info(
+            f"Verificação pós-restart ({tentativa}/{tentativas_pos_restart}) de '{NOME_INSTANCIA}': state={estado_pos!r}"
+        )
+        if estado_pos == "open":
+            logging.info(f"Instância '{NOME_INSTANCIA}' recuperada com sucesso para 'open'.")
+            return True
+        if estado_pos == "close":
+            logging.critical(
+                f"Instância '{NOME_INSTANCIA}' foi para 'close' após restart; pode ser necessário novo QR Code."
+            )
+            return False
+
+    logging.error(
+        f"Instância '{NOME_INSTANCIA}' não atingiu 'open' após {tentativas_pos_restart} verificações pós-restart."
+    )
+    return False
 
 def obter_qr_code():
     # Rota GET para conectar/obter o QR code de uma instância existente
