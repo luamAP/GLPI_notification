@@ -173,3 +173,23 @@ Separadas das correções de bugs acima para priorizar depois que a base estiver
    - Confirmar que apenas `automacao-worker` foi recriado e que `evolution_api`, `postgres_evolution`, `redis_evolution` e demais containers permaneceram intocados.
    - Rodar os testes unitários dentro de `automacao-worker` (`docker exec automacao-worker uv run python ...`) e confirmar zero erros novos nos ciclos subsequentes.
 6. **Commit organizado:** após validação em produção, revisar `git diff` e commitar as correções no repositório.
+
+---
+
+## 5. Status de execução (25/11/2026)
+
+- **Escopo executado:** correções **P1–P6** aplicadas em `glpi_monitor.py`, `main.py`, `Evolution_API/criar_instancia.py`, `Manager_db/contatos_manager.py`, `Manager_db/db_manager.py` e `.dockerignore`, além da suíte de testes unitários persistentes em `tests/`. (Os itens da Seção 3 permanecem para iterações futuras.)
+- **Decisões de negócio aplicadas:**
+  - `status == 6` (Fechado): removido de `chamados_notificados` e `notificacoes_requerentes` sem envio de mensagem ao requerente.
+  - Janela de monitoramento em `main.py`: alterada para segunda a sexta (`weekday() < 5`), das `07:50` às `16:50`.
+  - `.env` (`EVOLUTION_API_URL`): mantido o IP atual conforme solicitação do usuário.
+- **Backup prévio do SQLite:** `dados/automacao_glpi.db.bak-20261125`.
+- **Validação após rebuild exclusivo do `automacao-worker`:**
+  - `uv run python -m unittest discover -s tests -v`: **20 testes aprovados** (`OK`).
+  - `APP_TOKEN` carregado com fallback (`APP_TOKEN set: True`) e `initSession` validado (`200 OK`).
+  - Build context reduzido para `87.00kB` com `dados/` no `.dockerignore`.
+  - Contagens antes/depois no ciclo real (`13:51:46` e `13:56:57` Manaus):
+    - `notificacoes_requerentes`: **79 → 26** linhas (53 chamados antigos/fechados/404 limpos automaticamente).
+    - `chamados_notificados`: **15** linhas.
+    - Novas ocorrências de `texto_msg`, `UnboundLocalError` ou `[CRITICAL]` após o deploy: **0** (contagem histórica em `dados/monitor_logs.log` congelada em `2178` antes do restart).
+  - Demais containers (`evolution_api`, `postgres_evolution`, `redis_evolution`, `chatwoot-*`, `gcu-internet-*`) permaneceram intocados.

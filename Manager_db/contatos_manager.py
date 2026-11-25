@@ -37,6 +37,9 @@ def obter_numero_tecnico(identificador_glpi):
 def formatar_numero(telefone):
     # 1. Limpeza bruta
     numero = "".join(filter(str.isdigit, str(telefone)))
+    if not numero:
+        logging.error(f'Número vazio ou sem dígitos: "{telefone}"')
+        raise ValueError("Telefone vazio ou sem dígitos")
 
     # 2. Normalização de DDD (Caso venha apenas 8 ou 9 dígitos)
     if len(numero) in (8, 9):

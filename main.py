@@ -43,6 +43,7 @@ def executar_monitoramento():
         # Cria tabela de notificação
         if not os.path.exists(DB_FILE): criar_tabelas()
 
+        chamados_limpos = []
         try: chamados_limpos = processar_chamados_brutos(chamados)
         except Exception as e: logging.error(f'ERRO ao processar dados brutos: {e}')
         for chamado in chamados_limpos:
@@ -64,8 +65,8 @@ def executar_monitoramento():
 if __name__ == "__main__":
     logging.info(f'SISTEMA INICIADO!')
     while True:
-        # Se for fim de semana (valores menores que 5) e estiver entre 7:50 - 16:50 
-        if (datetime.now().weekday() <= 5) and (dt_time(7,50) <= datetime.now().time() <= dt_time(16,50)): 
+        # Dias úteis (segunda=0 ... sexta=4) entre 7:50 - 16:50
+        if (datetime.now().weekday() < 5) and (dt_time(7,50) <= datetime.now().time() <= dt_time(16,50)): 
             try: executar_monitoramento()
             except Exception as e: logging.critical(f"Erro inesperado no monitoramento: {e}")
         time.sleep(60*5)

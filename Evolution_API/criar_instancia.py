@@ -15,6 +15,7 @@ EVOLUTION_API_URL = os.getenv("EVOLUTION_API_URL") # API local no Docker
 EVOLUTION_API_KEY = os.getenv("EVOLUTION_API_KEY")
 NOME_INSTANCIA = "suporte_glpi" # Nome interno da sessão
 COOLDOWN_RESTART_SEGUNDOS = 600
+HTTP_TIMEOUT = 15
 _ultimo_restart_evolution = None
 
 def _config_evolution_valida():
@@ -155,7 +156,7 @@ def obter_qr_code():
     
     for tentativa in range(1, 16): 
         try:
-            response = requests.get(url, headers=headers)
+            response = requests.get(url, headers=headers, timeout=HTTP_TIMEOUT)
 
             if response.status_code == 200:
                 dados = response.json()
@@ -237,7 +238,7 @@ def criar_e_conectar_instancia():
     logging.info("Solicitando criação da instância...")
     
     try:
-        response = requests.post(url, json=payload, headers=headers)
+        response = requests.post(url, json=payload, headers=headers, timeout=HTTP_TIMEOUT)
         response.raise_for_status()
         
         if response.status_code in [200, 201]: logging.info("Sucesso! Instância criada no backend.")
@@ -260,7 +261,11 @@ def enviar_mensagem_whatsapp(numero, mensagem):
     }
 
     # Tratamento de dados
-    numero = formatar_numero(numero)
+    try:
+        numero = formatar_numero(numero)
+    except ValueError as e:
+        logging.error(f'Número inválido para envio: {e}')
+        return False
 
     payload = {
         'number': numero,
@@ -268,11 +273,17 @@ def enviar_mensagem_whatsapp(numero, mensagem):
     }
 
     try:
-        response = requests.post(url, json=payload, headers=headers)
+        response = requests.post(url, json=payload, headers=headers, timeout=HTTP_TIMEOUT)
         response.raise_for_status() # Verifica se a API retornou erro (400, 500, etc)
         return True
     except requests.exceptions.RequestException as e:
-        logging.error(f'Erro na Evolution API ao enviar mensagem: {e}')
+        resp = getattr(e, 'response', None)
+        if resp is not None:
+            logging.error(
+                f'Erro na Evolution API ao enviar mensagem: {e} | status={resp.status_code} | corpo={resp.text[:300]}'
+            )
+        else:
+            logging.error(f'Erro na Evolution API ao enviar mensagem: {e}')
         return False
 
 if __name__ == "__main__":

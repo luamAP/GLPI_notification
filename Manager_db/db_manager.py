@@ -91,17 +91,20 @@ def deletar_chamado(id, nome_do_banco):
     
     nome_do_banco: ["chamados_notificados" | "contatos_requerentes" | "notificacoes_requerentes"]
     """
+    queries = {
+        "chamados_notificados": "DELETE FROM chamados_notificados WHERE id_chamado = ?",
+        "notificacoes_requerentes": "DELETE FROM notificacoes_requerentes WHERE id_chamado = ?",
+        "contatos_requerentes": "DELETE FROM contatos_requerentes WHERE id_glpi = ?",
+    }
+    if nome_do_banco not in queries:
+        raise ValueError(f"Tabela inválida: {nome_do_banco}")
+
     conexao = conectar()
     cursor = conexao.cursor()
 
     try:
-        # Altere a query para filtrar apenas pelo id_chamado
-        if nome_do_banco=="chamados_notificados": sql = "DELETE FROM chamados_notificados WHERE id_chamado = ?"
-        elif nome_do_banco=="notificacoes_requerentes": sql = "DELETE FROM notificacoes_requerentes WHERE id_chamado = ?"
-        elif nome_do_banco=='contatos_requerentes': sql = "DELETE FROM contatos_requerentes WHERE id_glpi = ?"
-
         # O argumento deve ser uma tupla: (valor,)
-        cursor.execute(sql, (id,))
+        cursor.execute(queries[nome_do_banco], (id,))
         
         conexao.commit()
         
