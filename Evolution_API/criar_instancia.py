@@ -15,8 +15,81 @@ EVOLUTION_API_URL = os.getenv("EVOLUTION_API_URL") # API local no Docker
 EVOLUTION_API_KEY = os.getenv("EVOLUTION_API_KEY")
 NOME_INSTANCIA = "suporte_glpi" # Nome interno da sessão
 COOLDOWN_RESTART_SEGUNDOS = 600
+COOLDOWN_ALERTA_ZUMBI_SEGUNDOS = 600
 HTTP_TIMEOUT = 15
 _ultimo_restart_evolution = None
+_estado_zumbi_detectado = False
+_ultimo_alerta_zumbi = None
+_falhas_zumbi_consecutivas = 0
+
+def em_estado_zumbi():
+    """Indica se a instância foi marcada em estado zumbi após erro de envio."""
+    return _estado_zumbi_detectado
+
+def resetar_estado_zumbi():
+    """Limpa os marcadores internos de estado zumbi da instância."""
+    global _estado_zumbi_detectado, _ultimo_alerta_zumbi, _falhas_zumbi_consecutivas
+    _estado_zumbi_detectado = False
+    _ultimo_alerta_zumbi = None
+    _falhas_zumbi_consecutivas = 0
+
+def _resposta_indica_conexao_fechada(response):
+    """Identifica se a resposta HTTP da Evolution API indica WebSocket fechado no Baileys."""
+    if response is None:
+        return False
+    if getattr(response, "status_code", None) == 428:
+        return True
+    texto = getattr(response, "text", "") or ""
+    return "connection closed" in str(texto).lower()
+
+def diagnosticar_erro_conexao_fechada(response, cooldown_segundos=COOLDOWN_ALERTA_ZUMBI_SEGUNDOS):
+    """Diferencia estado zumbi ('open' com socket fechado) de desconexões reais após erro de envio."""
+    global _estado_zumbi_detectado, _ultimo_alerta_zumbi, _falhas_zumbi_consecutivas
+
+    estado = obter_estado_instancia()
+    status_http = getattr(response, "status_code", "desconhecido")
+
+    if estado == "open":
+        _estado_zumbi_detectado = True
+        _falhas_zumbi_consecutivas += 1
+        agora = time.monotonic()
+        if _ultimo_alerta_zumbi is None or (agora - _ultimo_alerta_zumbi) >= cooldown_segundos:
+            _ultimo_alerta_zumbi = agora
+            logging.critical(
+                f"[ESTADO ZUMBI DETECTADO] Instância '{NOME_INSTANCIA}' reporta state='open', "
+                f"mas o envio falhou com 'Connection Closed' (HTTP {status_http}, "
+                f"falhas consecutivas={_falhas_zumbi_consecutivas}). O WebSocket interno do Baileys "
+                "está fechado e /instance/restart não recupera esse estado na Evolution API v2.3.7. "
+                "Ação necessária: executar 'docker restart evolution_api'."
+            )
+        else:
+            logging.warning(
+                f"[ESTADO ZUMBI PERSISTENTE] Instância '{NOME_INSTANCIA}' segue falhando com "
+                f"'Connection Closed' (HTTP {status_http}, falhas consecutivas={_falhas_zumbi_consecutivas})."
+            )
+        return "zumbi"
+
+    if estado == "connecting":
+        resetar_estado_zumbi()
+        logging.warning(
+            f"Instância '{NOME_INSTANCIA}' entrou em estado 'connecting' durante o envio; "
+            "a recuperação automática será tratada por garantir_conexao_evolution() no próximo ciclo."
+        )
+        return "connecting"
+
+    if estado == "close":
+        resetar_estado_zumbi()
+        logging.critical(
+            f"Instância '{NOME_INSTANCIA}' está desconectada (state='close') após erro 'Connection Closed'; "
+            "pode ser necessário novo QR Code."
+        )
+        return "close"
+
+    logging.error(
+        f"Não foi possível confirmar connectionState da instância '{NOME_INSTANCIA}' após erro "
+        f"'Connection Closed' (state={estado!r})."
+    )
+    return "desconhecido"
 
 def _config_evolution_valida():
     """Valida se URL e chave da Evolution API estão configuradas."""
@@ -77,12 +150,21 @@ def garantir_conexao_evolution(
 
     estado = obter_estado_instancia()
     if estado == "open":
-        logging.debug(f"Instância '{NOME_INSTANCIA}' conectada (state='open').")
+        if _estado_zumbi_detectado:
+            logging.warning(
+                f"Instância '{NOME_INSTANCIA}' reporta state='open', mas houve detecção prévia de "
+                f"estado zumbi ({_falhas_zumbi_consecutivas} falha(s) com 'Connection Closed'). "
+                "Liberando ciclo para validar se o container evolution_api já foi reiniciado."
+            )
+        else:
+            logging.debug(f"Instância '{NOME_INSTANCIA}' conectada (state='open').")
         return True
     if estado is None:
         logging.error(f"Não foi possível obter o estado da instância '{NOME_INSTANCIA}'.")
         return False
     if estado == "close":
+        if _estado_zumbi_detectado:
+            resetar_estado_zumbi()
         logging.critical(
             f"Instância '{NOME_INSTANCIA}' está desconectada (state='close'). "
             "O endpoint /instance/restart não se aplica nesse estado; pode ser necessário novo QR Code."
@@ -91,6 +173,8 @@ def garantir_conexao_evolution(
     if estado != "connecting":
         logging.error(f"Estado desconhecido da instância '{NOME_INSTANCIA}': {estado!r}.")
         return False
+    if _estado_zumbi_detectado:
+        resetar_estado_zumbi()
 
     # Aguarda brevemente antes de reiniciar para não interromper reconexões rápidas normais.
     logging.warning(
@@ -275,6 +359,13 @@ def enviar_mensagem_whatsapp(numero, mensagem):
     try:
         response = requests.post(url, json=payload, headers=headers, timeout=HTTP_TIMEOUT)
         response.raise_for_status() # Verifica se a API retornou erro (400, 500, etc)
+        if _estado_zumbi_detectado:
+            falhas = _falhas_zumbi_consecutivas
+            resetar_estado_zumbi()
+            logging.info(
+                f"[RECUPERADO] Instância '{NOME_INSTANCIA}' voltou a entregar mensagens com sucesso "
+                f"após {falhas} falha(s) em estado zumbi."
+            )
         return True
     except requests.exceptions.RequestException as e:
         resp = getattr(e, 'response', None)
@@ -282,6 +373,8 @@ def enviar_mensagem_whatsapp(numero, mensagem):
             logging.error(
                 f'Erro na Evolution API ao enviar mensagem: {e} | status={resp.status_code} | corpo={resp.text[:300]}'
             )
+            if _resposta_indica_conexao_fechada(resp):
+                diagnosticar_erro_conexao_fechada(resp)
         else:
             logging.error(f'Erro na Evolution API ao enviar mensagem: {e}')
         return False

@@ -13,6 +13,6 @@ RUN uv sync
 # Isso significa "copie tudo da pasta atual da minha máquina para a pasta atual do contêiner".
 COPY . .
 
-# Correção 4: Como o uv sync cria um ambiente virtual isolado, 
-# precisamos usar o 'uv run' para que o Python enxergue as bibliotecas instaladas.
-CMD ["uv", "run", "main.py"]
+# Usa diretamente o Python do ambiente virtual criado no build (evita que 'uv run'
+# tente baixar outra versão do Python em runtime por divergência com .python-version).
+CMD ["/app/.venv/bin/python", "-u", "main.py"]
